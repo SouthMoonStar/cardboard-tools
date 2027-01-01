@@ -1,0 +1,26 @@
+schema_version = "1.0.0"
+id = "cardboard_tools"
+version = "1.9.1"
+name = "瓦楞纸板工具"
+tagline = "生成瓦楞纸板、边缘缩放、绘画裁切与双侧折弯"
+maintainer = "Cardboard Tools"
+type = "add-on"
+tags = ["3D View", "Mesh", "Object"]
+blender_version_min = "5.3.0"
+platforms = ["windows-x64"]
+license = ["SPDX:GPL-3.0-or-later"]
+copyright = [
+    "2027 Cardboard Tools contributors",
+    "2007 Sean C. Gillies, 2019 Casper van der Wel, 2007-2022 Shapely Contributors",
+    "2001-2025 GEOS contributors (see third_party/licenses/GEOS-NOTICES.txt)",
+    "2013-2023 Niels Lohmann",
+    "2018 Ulf Adams and Ryu contributors",
+    "2020 Aohan Dang",
+]
+wheels = ["./wheels/shapely-2.2.0+cardboard.1-cp313-cp313-win_amd64.whl"]
+
+[permissions]
+files = "读取用户在绘画裁切窗口中选择的印刷图片"
+
+[build]
+paths_exclude_pattern = ["__pycache__/", "*.pyc", ".*", "*.zip"]

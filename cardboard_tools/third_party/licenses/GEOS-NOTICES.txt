@@ -1,0 +1,102 @@
+GEOS 3.14.1 | Source notices from src, include and capi
+Full file headers and credits are preserved in sources/geos-3.14.1.tar.bz2.
+
+Copyright (C) 2001-2002 Vivid Solutions Inc.
+Copyright (C) 2001-2009 Vivid Solutions Inc.
+Copyright (C) 2005 2006 Refractions Research Inc.
+Copyright (C) 2005 Refractions Research Inc.
+Copyright (C) 2005-2006 Refractions Research Inc.
+Copyright (C) 2005-2007 Refractions Research Inc.
+Copyright (C) 2005-2009 Refractions Research Inc.
+Copyright (C) 2005-2011 Refractions Research Inc.
+Copyright (C) 2006      Refractions Research Inc.
+Copyright (C) 2006 Refractions Research
+Copyright (C) 2006 Refractions Research Inc.
+Copyright (C) 2006-2007 Refractions Research Inc.
+Copyright (C) 2006-2011 Refractions Research Inc.
+Copyright (C) 2007 Refractions Research Inc.
+Copyright (C) 2008 Sean Gillies
+Copyright (C) 2008-2010 Safe Software Inc.
+Copyright (C) 2009      Sandro Santilli <strk@kbt.io>
+Copyright (C) 2009    Sandro Santilli <strk@kbt.io>
+Copyright (C) 2009   Ragi Y. Burhum <ragi@burhum.com>
+Copyright (C) 2009  Sandro Santilli <strk@kbt.io>
+Copyright (C) 2009 2011 Sandro Santilli <strk@kbt.io>
+Copyright (C) 2009 Mateusz Loskot
+Copyright (C) 2009 Sandro Santilli <strk@kbt.io>
+Copyright (C) 2009-2010  Sandro Santilli <strk@kbt.io>
+Copyright (C) 2009-2011  Sandro Santilli <strk@kbt.io>
+Copyright (C) 2009-2011 Sandro Santilli <strk@kbt.io>
+Copyright (C) 2010      Sandro Santilli <strk@kbt.io>
+Copyright (C) 2010 2011 Sandro Santilli <strk@kbt.io>
+Copyright (C) 2010 Sandro Santilli <strk@kbt.io>
+Copyright (C) 2010-2012 Sandro Santilli <strk@kbt.io>
+Copyright (C) 2011      Sandro Santilli <strk@kbt.io>
+Copyright (C) 2011  Sandro Santilli <strk@kbt.io>
+Copyright (C) 2011 Sandro Santilli <strk@kbt.io
+Copyright (C) 2011 Sandro Santilli <strk@kbt.io>
+Copyright (C) 2012  Sandro Santilli <strk@kbt.io>
+Copyright (C) 2012 Excensus LLC.
+Copyright (C) 2012 Sandro Santilli <strk@kbt.io>
+Copyright (C) 2013 Sandro Santilli <strk@kbt.io>
+Copyright (C) 2013-2020 Sandro Santilli <strk@kbt.io>
+Copyright (C) 2014 Mateusz Loskot <mateusz@loskot.net>
+Copyright (C) 2014 Mika Heiskanen <mika.heiskanen@fmi.fi>
+Copyright (C) 2015-2021 Daniel Baston
+Copyright (C) 2016 Daniel Baston
+Copyright (C) 2016 Vivid Solutions Inc.
+Copyright (C) 2016-2021 Daniel Baston <dbaston@gmail.com>
+Copyright (C) 2018 Daniel Baston <dbaston@gmail.com>
+Copyright (C) 2018 Paul Ramsey <pramsey@cleverlephant.ca>
+Copyright (C) 2018 Vicky Vergara
+Copyright (C) 2018-2025 ISciences, LLC
+Copyright (C) 2019      Nicklas Larsson
+Copyright (C) 2019 Daniel Baston
+Copyright (C) 2019 Daniel Baston <dbaston@gmail.com
+Copyright (C) 2019 Daniel Baston <dbaston@gmail.com>
+Copyright (C) 2019 Even Rouault <even.rouault@spatialys.com>
+Copyright (C) 2019 Martin Davis <mtnclimb@gmail.com>
+Copyright (C) 2019 Paul Ramsey <pramsey@cleverelephant.ca>
+Copyright (C) 2019 Paul Ramsey <pramsey@cleverlephant.ca>
+Copyright (C) 2020 Crunchy Data
+Copyright (C) 2020 Martin Davis
+Copyright (C) 2020 Paul Ramsey
+Copyright (C) 2020 Paul Ramsey <pramsey@cleverelephant.ca>
+Copyright (C) 2020 Sandro Santilli <strk@kbt.io>
+Copyright (C) 2020-2021 Daniel Baston
+Copyright (C) 2020-2022 Daniel Baston
+Copyright (C) 2021 Daniel Baston
+Copyright (C) 2021 Jared Erickson
+Copyright (C) 2021 Martin Davis
+Copyright (C) 2021 Paul Ramsey <pramsey@cleverelephant.ca>
+Copyright (C) 2021-2022 Daniel Baston
+Copyright (C) 2022 ISciences LLC
+Copyright (C) 2022 ISciences, LLC
+Copyright (C) 2022 Martin Davis
+Copyright (C) 2022 Paul Ramsey <pramsey@cleverelephant.ca>
+Copyright (C) 2022 Paul Ramsey <pramsey@cleverlephant.ca>
+Copyright (C) 2023  Paul Ramsey <pramsey@cleverelephant.ca>
+Copyright (C) 2023 ISciences LLC
+Copyright (C) 2023 ISciences, LLC
+Copyright (C) 2023 Martin Davis <mtnclimb@gmail.com>
+Copyright (C) 2023 Paul Ramsey <pramsey@cleverelephant.ca>
+Copyright (C) 2024 ISciences LLC
+Copyright (C) 2024 ISciences, LLC
+Copyright (C) 2024 Martin Davis
+Copyright (C) 2024 Martin Davis <mtnclimb@gmail.com>
+Copyright (C) 2024 Paul Ramsey <pramsey@cleverelephant.ca>
+Copyright (C) 2025 Paul Ramsey <pramsey@cleverelephant.ca>
+Copyright (c) 1995  by  INRIA Prisme Project
+Copyright (c) 1995 Olivier Devillers <Olivier.Devillers@sophia.inria.fr>
+Copyright (c) 2020 Martin Davis
+Copyright (c) 2021 Felix Obermaier
+Copyright (c) 2021 Martin Davis
+Copyright (c) 2022 Martin Davis.
+Copyright (c) 2023 Martin Davis.
+Copyright (c) 2024 Martin Davis
+Copyright (c) 2025 Martin Davis
+Copyright (c) 2025 Paul Ramsey
+Copyright (c) Martin Davis 2022
+Copyright 2009-2010 Sandro Santilli <strk@kbt.io>
+Copyright 2011-2014 Sandro Santilli <strk@kbt.io>
+Copyright 2018 Ulf Adams
