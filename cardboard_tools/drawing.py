@@ -4,7 +4,7 @@ import math
 import bpy
 import numpy as np
 import shapely as sh
-from . import sheet as S, transform as T
+from . import sheet as S, transform as T, paperlib as P
 
 MODES={'MULTIPLY':'油墨印刷','MIX':'正常','SCREEN':'滤色','OVERLAY':'叠加','DARKEN':'变暗','LIGHTEN':'变亮'}
 RESULTS={'BOTH':'保留两份','ONLY':'仅留成品','CLONE':'克隆成品','HOLE':'仅留余料'}
@@ -48,7 +48,7 @@ def closed_stroke(line,brush):
     gap=math.dist(line[0],line[-1])
     return gap<=max(brush*1.5,sum(math.dist(a,b) for a,b in zip(line,line[1:]))*.12)
 
-def joined_curves(strokes):
+def joined_curves(strokes,soft=None):
     # Always work from the original strokes, so undo and zoom do not
     # mutate prior pen samples. Node all intersections before finding faces.
     curves=[];widths=[];ends=[]
@@ -66,6 +66,7 @@ def joined_curves(strokes):
             for pt in (coords[0],coords[-1]):
                 ends.append((len(curves),sh.Point(pt),getattr(line,'snap',0.)))
         curves.append(curve);widths.append(brush*.5)
+        if soft is not None:soft.append(getattr(line,'soft',0.))
     if len(curves)<2 or not ends:return curves,widths
     # A small missed corner may touch the middle of a longer stroke. Use
     # the nearest point, and split both paths there using a precision grid.
@@ -86,6 +87,7 @@ def joined_curves(strokes):
             continue
         foot=curves[j].interpolate(curves[j].project(point))
         curves.append(sh.LineString([point,foot]));widths.append(min(widths[i],widths[j]))
+        if soft is not None:soft.append(min(soft[i],soft[j]))
     return curves,widths
 
 def contours(strokes,edge,grow,base):
@@ -115,7 +117,37 @@ def contours(strokes,edge,grow,base):
 def cut_region(strokes,edge,grow,base):
     return contours(strokes,edge,grow,base)[:2]
 
-def make_ink(s,ink):
+def feathered_alpha(strokes,x,y):
+    # Measure perpendicular distance in mm, not in window pixels. Max alpha
+    # preserves an opaque crossing stroke and avoids dark joints at samples.
+    soft=[]
+    curves,radii=joined_curves(strokes,soft)
+    out=np.zeros((len(y),len(x)),'f')
+    for curve,r,f in zip(curves,radii,soft):
+        if not f:
+            shape=curve.buffer(r,quad_segs=8);sh.prepare(shape)
+            x0,y0,x1,y1=shape.bounds
+            a,b=x.searchsorted([x0,x1]);c,d=y.searchsorted([y0,y1])
+            out[c:d,a:b][sh.contains_xy(shape,x[None,a:b],y[c:d,None])]=1.
+            continue
+        coords=list(curve.coords)
+        for (u,v),(ex,ey) in zip(coords,coords[1:]):
+            dx,dy=ex-u,ey-v
+            a,b=x.searchsorted([min(u,ex)-r,max(u,ex)+r])
+            c,d=y.searchsorted([min(v,ey)-r,max(v,ey)+r])
+            if a==b or c==d:continue
+            xx=x[None,a:b]-u
+            for row in range(c,d,96):
+                end=min(d,row+96)
+                yy=y[row:end,None]-v
+                t=np.clip((xx*dx+yy*dy)/max(dx*dx+dy*dy,1.e-16),0.,1.)
+                alpha=np.clip((r-np.hypot(xx-t*dx,yy-t*dy))/f,0.,1.)
+                chunk=out[row:end,a:b]
+                np.maximum(chunk,alpha*alpha*(3.-2.*alpha),out=chunk)
+    return out
+
+
+def make_ink(s,ink,strokes=()):
     w,h=s['w'],s['h']
     k=2048/max(w,h)
     nx,ny=max(8,round(w*k)),max(8,round(h*k))
@@ -124,6 +156,8 @@ def make_ink(s,ink):
     y=(np.arange(ny)+.5)*h/ny-h*.5
     sh.prepare(ink)
     data[:,:,3]=sh.contains_xy(ink,x[None,:],y[:,None])
+    if any(getattr(line,'soft',0.) for line,w in strokes):
+        data[:,:,3]*=feathered_alpha(strokes,x,y)
     img=bpy.data.images.new('纸板 · 画笔',width=nx,height=ny,alpha=True)
     img.pixels.foreach_set(data.ravel());img.update();img.pack()
     return img,dict(name=img.name,cx=0.,cy=0.,w=w,h=h,mode='MIX',opacity=1.)
@@ -163,7 +197,7 @@ def printed(pic,layer,pixels,edges):
               opacity=layer['opacity'],mode=layer['mode'])
     return img,spec
 
-def composite(s,layers,pixels,side='FRONT'):
+def composite(s,layers,pixels,side='FRONT',scale=(1.,1.)):
     w,h=s['w'],s['h']
     zoom=1280./max(w,h)
     nx,ny=max(8,round(w*zoom)),max(8,round(h*zoom))
@@ -172,7 +206,25 @@ def composite(s,layers,pixels,side='FRONT'):
     out=np.ones((ny,nx,4),'f')
     rng=np.random.default_rng(100)
     color=S.COLORS[int(side=='BACK')]
-    out[:,:,:3]=np.asarray(color[:3],'f')*(1+rng.normal(0.,.026,(ny,nx,1)).astype('f'))
+    if P.kind(s)==P.DEFAULT and not P.pbr.enabled(s):
+        out[:,:,:3]=np.asarray(color[:3],'f')*(1+rng.normal(0.,.026,(ny,nx,1)).astype('f'))
+    else:
+        tile=P.pbr.canvas(P.kind(s)) if P.pbr.enabled(s) else P.tile(P.kind(s))
+        rx,ry=P.repeat(s)
+        if P.pbr.enabled(s):rx*=abs(scale[0]);ry*=abs(scale[1])
+        u=(.5+(x/w)*(-1 if side=='BACK' else 1))*rx
+        v=(.5+y/h)*ry
+        drift=P.pbr.DRIFT.get(P.kind(s),0.) if P.pbr.enabled(s) else 0.
+        lut=(np.arange(256,dtype='f')/255.)**2.2
+        for start in range(0,ny,128):
+            row=slice(start,start+128)
+            uu=u[None,:];vv=v[row,None]
+            if drift:
+                uu=uu+drift*(np.cos(1.73*np.maximum(0.,vv-1.))-1.)
+                vv=vv+drift*(np.cos(1.51*np.maximum(0.,uu-1.))-1.)
+            xi=np.floor(uu*tile.shape[1]).astype(int)%tile.shape[1]
+            yi=np.floor(vv*tile.shape[0]).astype(int)%tile.shape[0]
+            out[row,:,:3]=lut[tile[yi,xi]]
     for layer in layers:
         name=layer['name']
         if name not in pixels:
@@ -219,13 +271,15 @@ class Pattern:
         self.brush=3.;self.edge='OUTER';self.grow=0.;self.keep=True
         self.strokes=[];self.history=[];self.future=[];self.owned_images={}
         self.ink=sh.Polygon();self.local_mask=sh.Polygon()
+        self.selection=set();self.gesture=None;self.reshape=None
     def flip(self,side):
         if self.side==side:return
         if self.layer:
             self.note='翻面前请先应用或取消当前图片'
             return
         self.abort_stroke()
-        fields=('brush','edge','grow','keep','strokes','history','future','owned_images','ink','local_mask')
+        self.reshape=None
+        fields=('brush','edge','grow','keep','strokes','history','future','owned_images','ink','local_mask','selection')
         self.pages[self.side]={name:getattr(self,name) for name in fields}
         self.side=side;self.set_base()
         saved=self.pages.pop(side,None)
@@ -245,7 +299,7 @@ class Pattern:
         # Completed strokes are immutable. Share points between undo states.
         return (tuple(self.strokes),self.pic.name if self.pic else None,
                 dict(self.layer) if self.layer else None,getattr(self,'imgsize',None),
-                self.imgscale,self.opacity,self.mode)
+                self.imgscale,self.opacity,self.mode,frozenset(self.selection))
     def remember(self,state=None):
         self.history.append(state if state is not None else self.snapshot())
         del self.history[:-64]
@@ -266,7 +320,8 @@ class Pattern:
                 if not img.users:bpy.data.images.remove(img)
             except ReferenceError:pass
     def restore(self,state):
-        strokes,name,layer,self.imgsize,self.imgscale,self.opacity,self.mode=state
+        strokes,name,layer,self.imgsize,self.imgscale,self.opacity,self.mode,selected=state
+        self.selection=set(selected);self.reshape=None;self.gesture=None
         self.strokes=list(strokes);self.abort_stroke()
         self.pic=self.owned_images.get(name)
         self.layer=dict(layer) if layer else None
@@ -281,6 +336,7 @@ class Pattern:
         if action=='clear':
             if not self.strokes and not self.pic:self.note='画布上没有新增内容';return
             self.remember();self.strokes.clear();self.remove_img()
+            self.selection.clear();self.reshape=None
             self.calculate();self.note='已清空笔画及未应用的图片，可撤销'
             return
         undo=action=='undo'
@@ -362,8 +418,9 @@ class Pattern:
         self.remove_img();self.texture=None;self.applied+=1
         prior=[]
         for old in self.history+[self.snapshot()]:
-            if not prior or prior[-1][0]!=old[0]:
-                prior.append((old[0],None,None,None,1.,1.,'MULTIPLY'))
+            if not prior or len(prior[-1][0])!=len(old[0]) or any(
+                    a is not b for a,b in zip(prior[-1][0],old[0])):
+                prior.append((old[0],None,None,None,1.,1.,'MULTIPLY',old[7]))
         self.history=prior[:-1];self.future.clear()
         self.release_unused()
         self.note='图片已应用到纸板，可继续绘制、导入图片或关闭窗口'

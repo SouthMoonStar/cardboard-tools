@@ -63,9 +63,9 @@ def folded_hits(ob,s,box,loops,region,rv,xy,tol,eye,ray):
     if not samples:return
     for sign in (1,-1):
         flat=np.column_stack((samples,np.full(len(samples),sign*s['t']*.5)))
-        points=F.deform(flat,steps)*unit
+        points=(F.deform(flat,steps)-F.origin(s))*unit
         projections=[projection(region,rv,mat@Vector(v)) for v in points]
-        corners=F.deform([(a,b,sign*s['t']*.5) for a,b in ((x0,y0),(x1,y0),(x1,y1),(x0,y1))],steps)*unit
+        corners=(F.deform([(a,b,sign*s['t']*.5) for a,b in ((x0,y0),(x1,y0),(x1,y1),(x0,y1))],steps)-F.origin(s))*unit
         bb=[projection(region,rv,mat@Vector(v)) for v in corners]
         for lo,hi in spans:
             for j in range(lo,hi-1):
@@ -111,8 +111,10 @@ def pick(ctx,region,rv,xy):
         m=ob.matrix_world.copy();u=s['unit']
         local_view=m.inverted_safe().to_3x3()@ray
         if abs(local_view.z)<1.e-7:continue
-        z=(-1 if local_view.z>0 else 1)*s['t']*u*.5
-        def screen(x,y):return projection(region,rv,m@Vector((x*u,y*u,z)))
+        ox,oy,oz=F.origin(s)
+        z=((-1 if local_view.z>0 else 1)*s['t']*.5-oz)*u
+        def point(x,y):return Vector(((x-ox)*u,(y-oy)*u,z))
+        def screen(x,y):return projection(region,rv,m@point(x,y))
         bb=[screen(x,y) for x,y in [(x0,y0),(x1,y0),(x1,y1),(x0,y1)]]
         if None in bb:continue
         if any(xy[i]<min(p[i] for p in bb)-tol or xy[i]>max(p[i] for p in bb)+tol for i in range(2)):continue
@@ -138,10 +140,10 @@ def pick(ctx,region,rv,xy):
                 delta=axis-origin
                 if delta.length<.0005:continue
                 cursor='SCROLL_XY' if sx and sy else ('MOVE_X' if abs(delta.x)>abs(delta.y) else 'MOVE_Y')
-                world=m@Vector((p*u,q*u,z))
+                world=m@point(p,q)
                 distance=(world-eye).dot(ray)
                 # Keep the picked segment on the local face, including the near-side Z.
-                ends=(Vector((x*u,y*u,z)),Vector((X*u,Y*u,z)))
+                ends=(point(x,y),point(X,Y))
                 results.append((distance,(xy-a-t*d).length,dict(ob=ob,s=s,m=m,z=z,sx=sx,sy=sy,bounds=(x0,y0,x1,y1),ends=ends,cursor=cursor)))
     if not results:return None
     results.sort(key=lambda r:r[:2]);dist,_,info=results[0]
@@ -238,7 +240,11 @@ class CARD_OT_edges(Operator):
     def reset(self):
         if self.drag:
             try:
-                ob=self.hit['ob'];ob.matrix_world=self.hit['m']
+                ob=self.hit['ob']
+                if 'motion' in self.hit:
+                    self.hit['motion'].restore()
+                    ob.matrix_basis=self.hit['local_basis']
+                else:ob.matrix_world=self.hit['m']
                 if 'original' in self.hit:
                     tmp=ob.data;ob.data=self.hit['original']
                     if not tmp.users:bpy.data.meshes.remove(tmp)
@@ -303,10 +309,20 @@ class CARD_OT_edges(Operator):
             self.zero=local(hit.get('plane',hit['m']),reg,rv,xy,hit['z'])
             if self.zero is None:return {'PASS_THROUGH'}
             self.drag=True;self.xy0=xy;self.xy=xy;self.label='';self.values=None
-            if 'plane' in hit:
-                obj=hit['ob'];mesh=obj.data
+            from . import joint
+            obj=hit['ob'];mesh=obj.data
+            motion=joint.Motion(obj,hit['s'])
+            if motion.links:
+                hit.update(motion=motion,local_basis=obj.matrix_basis.copy(),attached=joint.attached(obj))
+            if 'plane' in hit or motion.links:
                 coords=np.empty((len(mesh.vertices),3),'f')
-                mesh.attributes[F.REST].data.foreach_get('vector',coords.ravel())
+                if 'plane' in hit:
+                    mesh.attributes[F.REST].data.foreach_get('vector',coords.ravel())
+                else:
+                    mesh.vertices.foreach_get('co',coords.ravel())
+                    coords/=hit['s']['unit']
+                    coords+=F.origin(hit['s'])
+                    hit['flat']=np.asarray(hit['ends'],dtype='d')/hit['s']['unit']+F.origin(hit['s'])
                 hit.update(original=mesh,rest=coords)
                 obj.data=mesh.copy()
             return {'RUNNING_MODAL'}
@@ -320,19 +336,23 @@ class CARD_OT_edges(Operator):
             rx,ry,dx,dy=resize_values(info,delta,proportional)
             self.values=(s['w']*rx,s['h']*ry,dx,dy)
             self.label=('等比  ' if proportional else '')+'%.2f × %.2f mm'%((x1-x0)*rx,(y1-y0)*ry)
-            moved=mat@Matrix.Translation((dx*s['unit'],dy*s['unit'],0))
-            if 'plane' in info:
+            offset=F.origin(s)*(rx-1.,ry-1.,0.)
+            moved=mat@Matrix.Translation(Vector((offset+(dx,dy,0.))*s['unit']))
+            if 'original' in info:
                 scaled=copy.deepcopy(s);F.rescale(scaled,rx,ry)
-                steps=F.frames(scaled['folds'])
+                scaled.update(w=s['w']*rx,h=s['h']*ry)
+                steps=F.frames(scaled.get('folds',[]))
                 ratio=np.array((rx,ry,1.))
-                F.write(ob.data,F.deform(info['rest']*ratio,steps),s['unit'])
-                info['ends']=[Vector(v) for v in F.deform(info['flat']*ratio,steps)*s['unit']]
-                ob.matrix_world=moved
+                F.write(ob.data,F.deform(info['rest']*ratio,steps),s['unit'],offset=F.origin(scaled))
+                info['ends']=[Vector(v) for v in (F.deform(info['flat']*ratio,steps)-F.origin(scaled))*s['unit']]
+                if not info.get('attached'):ob.matrix_world=moved
+                if 'motion' in info:info['motion'].follow(scaled,steps)
             else:ob.matrix_world=moved@Matrix.Diagonal((rx,ry,1.,1.))
             self.area.tag_redraw()
         if e.type=='LEFTMOUSE' and e.value=='RELEASE':
             values=self.values;length=(xy-self.xy0).length
             self.reset()
+            if 'motion' in info:ctx.view_layer.update()
             if values and length>1.5:
                 w,h,dx,dy=values
                 with ctx.temp_override(window=self.win,area=self.area,region=reg):

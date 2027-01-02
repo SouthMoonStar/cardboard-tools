@@ -9,6 +9,7 @@ import numpy as np
 import shapely as sh
 from shapely import affinity
 from mathutils import Matrix, Vector
+from . import paperlib as P, pbr
 
 KEY='corrugated_sheet_v1'
 BROWN=(.58,.303,.128,1.)
@@ -25,14 +26,22 @@ class BoardSettings:
     density:bpy.props.FloatProperty(name='波浪数 (楞/100 mm)',description='沿长度方向每 100 mm 的波浪数，越大越密',
         default=100/6,min=1.,max=100.,soft_max=50.,precision=2)
 
+    stock:bpy.props.EnumProperty(name='材质类型',items=P.items,default=0,options={'SKIP_SAVE'})
+
+    quality:bpy.props.EnumProperty(name='贴图精度',items=pbr.QUALITY,default='4K')
+
     def new_sheet(self,scene):
-        return blank(scene,self.length,self.width,self.thickness,self.density,self.bulk_density)
+        s=blank(scene,self.length,self.width,self.thickness,self.density,self.bulk_density)
+        P.set_kind(s,self.stock or P.DEFAULT);pbr.mark(s,self.quality)
+        return s
 
     def dimensions_ui(self,col):
         col.use_property_split=True;col.use_property_decorate=False
         for key in ('length','width','thickness','bulk_density','density'):col.prop(self,key)
         mass=mass_g(self.length*self.width,self.thickness,self.bulk_density)
         col.label(text='楞距 %.2f mm     ·     估算质量 %.2f g'%(100/self.density,mass),icon='DRIVER_DISTANCE')
+        col.separator()
+        P.selector(col,self)
 
 def mass_g(area_mm2,thickness_mm,bulk_density):
     # Apparent volume includes the air channels, but excludes cutouts.
@@ -46,6 +55,7 @@ def blank(scene,length=240.,width=160.,thick=3.,density=None,bulk_density=None):
     scale=scene.unit_settings.scale_length if scene.unit_settings.system!='NONE' else 1.
     s=dict(w=length,h=width,t=thick,unit=.001/scale,phase=0.,shape='',images=[],
            density=density if density is not None else 100/max(1.1,2*thick),profile='compact')
+    pbr.mark(s,'2K')
     if bulk_density is not None:s['bulk_density']=round(bulk_density,6)
     return s
 
@@ -251,7 +261,7 @@ def ink_nodes(node,link,tex,x,y,s,layer,pic,color):
     link(mapping.outputs[0],im.inputs['Vector'])
     amount=node('Math',x+510,y+410);amount.operation='MULTIPLY';amount.inputs[1].default_value=layer['opacity']
     link(im.outputs['Alpha'],amount.inputs[0])
-    mix=node('MixRGB',x+730,y+100);mix.blend_type=layer['mode']
+    mix=node('MixRGB',x+730,y+100);mix.blend_type=layer['mode'];mix['cb_print']=True
     link(amount.outputs[0],mix.inputs[0]);link(im.outputs[0],mix.inputs[2])
     if color.is_output:
         link(color,mix.inputs[1])
@@ -294,9 +304,8 @@ def overprint(base,s,layer=None):
 def paper(slot,s):
     imgs=face_layers(s,slot) if slot<2 else []
     key='瓦楞纸板 · '+SLOTS[slot]
-    if not imgs:
-        saved=bpy.data.materials.get(key)
-        if saved and saved.get('cb_paper')==slot:return saved
+    textured=pbr.enabled(s) or (slot<2 and P.kind(s)!=P.DEFAULT)
+    if textured:key+=' · '+(P.CATALOG[P.kind(s)][0] if slot<2 else '原生纸浆')+' · '+pbr.quality(s)
     m=bpy.data.materials.new(key+(' · 印刷' if imgs else ''))
     if not imgs:m['cb_paper']=slot
     m.diffuse_color=COLORS[slot];m.use_nodes=True
@@ -319,7 +328,16 @@ def paper(slot,s):
     bs=node('BsdfPrincipled',x,0)
     link(color,bs.inputs['Base Color']);bs.inputs['Roughness'].default_value=.89
     out=node('OutputMaterial',x+340,0);link(bs.outputs[0],out.inputs[0])
+    if textured:P.setup(m,s,slot)
     return m
+
+def keep_rest(mesh,coords,s):
+    # Use the original developed positions for the thickness projection
+    # on cut edges, including pieces that have not yet been bent.
+    from .foldmesh import REST
+    if mesh.attributes.get(REST) is None:
+        attr=mesh.attributes.new(REST,'FLOAT_VECTOR','POINT')
+        attr.data.foreach_set('vector',np.asarray(coords/s['unit'],dtype='f').ravel())
 
 def make_mesh(s,old=None,refresh=False):
     verts,faces,mats=geometry(s)
@@ -327,7 +345,10 @@ def make_mesh(s,old=None,refresh=False):
     try:
         mesh.from_pydata(verts,[],faces)
         for i in range(4):
-            mat=old.materials[i] if old and len(old.materials)>i else None
+            if isinstance(old,bpy.types.Object):
+                mat=old.material_slots[i].material if len(old.material_slots)>i else None
+            else:mat=old.materials[i] if old and len(old.materials)>i else None
+            if mat:mat=P.rescaled(mat,s)
             if mat and refresh and i<2:
                 for layer in s['images'][-int(refresh):]:
                     if layer_slot(layer)==i:mat=overprint(mat,s,layer)
@@ -340,6 +361,12 @@ def make_mesh(s,old=None,refresh=False):
         coords=np.array(verts,dtype='f')[inds,:2]
         coords=coords/np.array([s['unit']*s['w'],s['unit']*s['h']],'f')+.5
         uv.uv.foreach_set('vector',coords.ravel())
+        # UVs, prints, folds and flute phase belong to the original blank.
+        # Offset only the Blender vertex coordinates, after generating UVs.
+        if 'origin_mm' in s:
+            keep_rest(mesh,np.asarray(verts),s)
+            local=np.asarray(verts)-np.asarray(s['origin_mm'])*s['unit']
+            mesh.vertices.foreach_set('co',local.astype('f').ravel())
         mesh.update()
         if s.get('folds'):
             from . import foldmesh
@@ -365,6 +392,8 @@ def select(ctx,obj):
 
 def swap(ob,mesh,s):
     prior=ob.data;ob.data=mesh
+    for i,slot in enumerate(ob.material_slots):
+        if i<2 and slot.link=='OBJECT':slot.material=mesh.materials[i]
     stamp(ob,s)
     if not prior.users:bpy.data.meshes.remove(prior)
 
@@ -385,20 +414,23 @@ def create(ctx,s,matrix=None):
     return ob
 
 def resize(ob,new_w,new_h,dx,dy):
+    from . import joint
     s=check(ob);mat=ob.matrix_world.copy()
+    motion=joint.Motion(ob,s)
     if s['shape']:
         g=affinity.scale(shape(s),xfact=new_w/s['w'],yfact=new_h/s['h'],origin=(0,0))
         s['shape']=sh.to_wkt(g,rounding_precision=7)
     for lay in s['images']:
         lay['cx']*=new_w/s['w'];lay['cy']*=new_h/s['h']
         lay['w']*=new_w/s['w'];lay['h']*=new_h/s['h']
-    if s.get('folds'):
-        from . import foldmesh
-        foldmesh.rescale(s,new_w/s['w'],new_h/s['h'])
+    from . import foldmesh
+    delta=foldmesh.rescale(s,new_w/s['w'],new_h/s['h'])
     s.update(w=new_w,h=new_h,phase=s['phase']+dx)
-    mesh=make_mesh(s,ob.data)
+    mesh=make_mesh(s,ob)
     swap(ob,mesh,s)
-    ob.matrix_world=mat@Matrix.Translation(Vector((dx*s['unit'],dy*s['unit'],0)))
+    if not joint.attached(ob):
+        ob.matrix_world=mat@Matrix.Translation(Vector((delta+(dx,dy,0.))*s['unit']))
+    motion.follow(s)
 
 def print_face(obj,s):
     # Do not change any shared mesh or material. Preserve custom UVs, existing
@@ -412,6 +444,27 @@ def print_face(obj,s):
         obj.data=obj.data.copy()
     obj.material_slots[index].material=material
     obj[KEY]=json.dumps(s,separators=(',',':'),ensure_ascii=False)
+
+def center_piece(mesh,part):
+    """Move the pivot to the actual piece bounds, including folded thickness."""
+    coords=np.empty((len(mesh.vertices),3),'f')
+    mesh.vertices.foreach_get('co',coords.ravel())
+    keep_rest(mesh,coords,s=part)
+    center=(coords.min(axis=0).astype('d')+coords.max(axis=0))*.5
+    part['origin_mm']=(np.asarray(part.get('origin_mm',(0.,0.,0.)))+center/part['unit']).tolist()
+    coords-=center
+    mesh.vertices.foreach_set('co',coords.ravel())
+    mesh.update()
+    return Vector(center)
+
+def move_pivot(ob,delta):
+    # Post-translate in mesh space. Keep signed scales and inherited shear,
+    # and compensate the children so their world transforms do not move.
+    if not delta.length_squared:return
+    ob.location+=ob.matrix_basis.to_3x3()@delta
+    inverse=Matrix.Translation(-delta)
+    for child in ob.children:
+        child.matrix_parent_inverse=inverse@child.matrix_parent_inverse
 
 def cut(ctx,obj,s,matrix,mask,action,refresh=False,additive=False,separate=False,back=False):
     if obj:check(obj)
@@ -440,8 +493,14 @@ def cut(ctx,obj,s,matrix,mask,action,refresh=False,additive=False,separate=False
             elif meshes:
                 # Reuse already printed materials. Each part still gets
                 # its own geometry, and future print edits copy the slot.
-                meshes.append(make_mesh(part,meshes[0] if meshes[0] is not None else obj.data))
-            else:meshes.append(make_mesh(part,obj.data if obj else None,refresh))
+                meshes.append(make_mesh(part,meshes[0] if meshes[0] is not None else obj))
+            else:meshes.append(make_mesh(part,obj,refresh))
+        # Leave the source in clone mode and the original in a two-piece
+        # cut alone. Every cut-out (including the first reused object in
+        # ONLY / HOLE mode) receives its own independent pivot.
+        preserve=action=='CLONE' or (action=='BOTH' and outside.area>=.01)
+        shifts=[Vector((0.,0.,0.)) if i==0 and preserve else center_piece(mesh,part)
+                for i,((part,label),mesh) in enumerate(zip(plans,meshes))]
     except Exception:
         for m in meshes:
             if m and not m.users:bpy.data.meshes.remove(m)
@@ -454,10 +513,13 @@ def cut(ctx,obj,s,matrix,mask,action,refresh=False,additive=False,separate=False
             if i==0 and obj:continue
             item=bpy.data.objects.new(label,mesh);spawned.append(item)
             target.objects.link(item);stamp(item,part)
-            item.matrix_world=matrix.copy()
+            shift=shifts[i].copy()
             if action=='CLONE' and i>=1:
-                item.matrix_world=matrix@Matrix.Translation((0,0,s['t']*s['unit']*(-1.5 if back else 1.5)))
-        if obj and meshes[0]:swap(obj,meshes[0],plans[0][0])
+                shift.z+=s['t']*s['unit']*(-1.5 if back else 1.5)
+            item.matrix_world=matrix@Matrix.Translation(shift)
+        if obj and meshes[0]:
+            swap(obj,meshes[0],plans[0][0])
+            move_pivot(obj,shifts[0])
     except Exception:
         for item in spawned:bpy.data.objects.remove(item,do_unlink=True)
         for mesh in meshes:

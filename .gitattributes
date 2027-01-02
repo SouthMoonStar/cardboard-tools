@@ -3,6 +3,13 @@
 *.md text eol=lf
 *.toml text eol=lf
 *.cmake text eol=lf
+*.cpp text eol=lf
+*.txt text eol=lf
+cardboard_tools/LICENSE.txt text eol=crlf
+cardboard_tools/third_party/build-requirements.txt text eol=crlf
+cardboard_tools/third_party/licenses/delvewheel-MIT.txt text eol=crlf
+*.dll binary
+*.cmd binary
 *.whl binary
 *.png binary
 *.gz binary

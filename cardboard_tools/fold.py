@@ -75,7 +75,7 @@ def ray(ctx,reg,rv,xy):
         c=max(ids,key=lambda i:(vb-va).cross(mesh.vertices[i].co-va).length_squared)
         p=geometry.barycentric_transform(pos,va,vb,mesh.vertices[c].co,
              rest.data[a].vector,rest.data[b].vector,rest.data[c].vector)
-    else:p=pos/s['unit']
+    else:p=pos/s['unit']+Vector(F.origin(s))
     return ob,s,(p.x,p.y),sign
 
 def clearance(s,p,f,spans,edit):
@@ -109,7 +109,7 @@ def guide(s,p,axis,sign,level=F.DEFAULT):
     return dict(f=f,p=list(p),spans=spans,edit=edit,reason=reason,sign=sign)
 
 def project(ctx,obj,s,point):
-    world=obj.matrix_world@Vector(tuple(float(v)*s['unit'] for v in point))
+    world=obj.matrix_world@Vector((np.asarray(point)-F.origin(s))*s['unit'])
     return edges.projection(ctx.region,ctx.region_data,world)
 
 def indicator(t,ctx):
@@ -337,7 +337,7 @@ class CARD_OT_fold_tool(Operator):
         self.hit=None;self.obj=None;self.xy=Vector((0.,0.))
         self.locked=False;self.closed=False;self.turn=None;self.drag=None
         self.recenter=None;self.fine=False;self.notice=None
-        self.preview=None;self.handle=None;self.steps=[]
+        self.preview=None;self.handle=None;self.steps=[];self.motion=None
         self.theta=0. if self.axis=='X' else math.pi/2
         self.handle=bpy.types.SpaceView3D.draw_handler_add(draw,(self,),'WINDOW','POST_PIXEL')
         TOOLS[self.key]=self
@@ -361,7 +361,7 @@ class CARD_OT_fold_tool(Operator):
         mesh=self.original.copy()
         try:
             flat=F.prepare(mesh,self.s,[f])
-            F.write(mesh,F.deform(flat,self.steps),self.s['unit'],flat,self.steps)
+            F.write(mesh,F.deform(flat,self.steps),self.s['unit'],flat,self.steps,F.origin(self.s))
             return mesh
         except Exception:
             bpy.data.meshes.remove(mesh)
@@ -373,11 +373,12 @@ class CARD_OT_fold_tool(Operator):
             try:
                 if self.obj.data==self.preview:
                     f=self.hit['f']
-                    changed=self.initial_angles!=f['angles'] or (any(f['angles']) and self.initial_level!=F.grade(f))
+                    changed=self.initial_angles!=f['angles'] or (any(f['angles']) and (self.initial_level!=F.grade(f) or self.old_joint))
                     if commit and changed:
                         result=self.result_mesh()
                         self.obj.data=result
                         S.stamp(self.obj,self.s)
+                        if self.motion:self.motion.follow(self.s)
                         if not self.original.users:
                             solid.invalidate(self.original)
                             bpy.data.meshes.remove(self.original)
@@ -387,6 +388,9 @@ class CARD_OT_fold_tool(Operator):
                     solid.invalidate(self.preview)
                     bpy.data.meshes.remove(self.preview)
             except ReferenceError:commit=False
+        if not commit and self.motion:
+            try:self.motion.restore()
+            except ReferenceError:pass
         self.closed=True;TOOLS.pop(self.key,None)
         if self.handle:
             bpy.types.SpaceView3D.draw_handler_remove(self.handle,'WINDOW');self.handle=None
@@ -433,9 +437,13 @@ class CARD_OT_fold_tool(Operator):
     def lock(self):
         g=self.hit
         if not g or g['reason']:return
+        from . import joint
         self.s=S.check(self.obj)
+        self.motion=joint.Motion(self.obj,self.s)
         folds=self.s.setdefault('folds',[])
         f=g['f']
+        self.old_joint=F.grade(f)=='SHARP' and f.get('joint')!=F.SHARP_JOINT
+        if F.grade(f)=='SHARP':f['joint']=F.SHARP_JOINT
         self.initial_angles=f['angles'][:]
         self.initial_level=F.grade(f)
         self.original=self.obj.data
@@ -466,7 +474,7 @@ class CARD_OT_fold_tool(Operator):
         rebuild=g['edit'] is not None
         if rebuild and self.initial_level==F.grade(f):
             old=S.read(self.obj)['folds'][self.index]
-            reuse=old.get('segments',8)>=4 or (F.grade(f)=='SHARP' and old.get('segments')==2)
+            reuse=(not self.old_joint and old.get('segments')==F.resolution(f,True)[0]) if F.grade(f)=='SHARP' else old.get('segments',8)>=4
         else:reuse=False
         mesh=S.make_mesh(dict(self.s,folds=[]),self.original) if rebuild and not reuse else self.original.copy()
         try:
@@ -494,7 +502,8 @@ class CARD_OT_fold_tool(Operator):
     def update(self):
         self.steps=F.frames(self.s['folds'])
         self.coords=F.deform(self.flat,self.steps[self.index:],self.initial)
-        F.write(self.preview,self.coords,self.s['unit'])
+        F.write(self.preview,self.coords,self.s['unit'],offset=F.origin(self.s))
+        if self.motion:self.motion.follow(self.s,self.steps)
     def modal(self,ctx,e):
         if self.closed:return {'CANCELLED'}
         try:return self.process(ctx,e)
@@ -615,7 +624,11 @@ class CARD_OT_fold_tool(Operator):
             self.raw=max(lo,min(hi,self.raw))
             value=round(max(lo,min(hi,value)),2)
             if angles[self.drag]!=value:
-                angles[self.drag]=value;self.update()
+                f=self.hit['f']
+                angles[self.drag]=value
+                if F.grade(f)=='SHARP' and f['segments']!=F.resolution(f,True)[0]:
+                    self.rebuild_preview()
+                else:self.update()
             if key=='LEFTMOUSE' and e.value=='RELEASE':self.drag=None
         return run
 

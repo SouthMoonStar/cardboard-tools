@@ -5,7 +5,7 @@ import blf
 import bpy
 import gpu
 from gpu_extras.batch import batch_for_shader
-from . import drawing as D, sheet as S, transform as T, preview
+from . import drawing as D, sheet as S, transform as T, preview, paperlib as P, strokeedit as E
 
 BG=(.088,.097,.105);PANEL=(.145,.153,.165);RAISED=(.215,.227,.245)
 WHITE=(.93,.936,.95);SUB=(.68,.71,.74);GOLD=(.985,.687,.36)
@@ -17,7 +17,7 @@ IMAGE_FIELDS={'imgscale','opacity','feather'}
 def rects(p,region):
     w,h=region.width,region.height
     multi=p.part_count()>1
-    scale=max(.25,min(max(1.,bpy.context.preferences.system.ui_scale*.92),h/(797 if p.pic and multi else 760),w/650))
+    scale=max(.25,min(max(1.,bpy.context.preferences.system.ui_scale*.92),h/851,w/650))
     p.k=scale;p.width=w;p.height=h;p.split=w-243*scale
     p.px=max(.0001,.867*min(p.split/p.w,(h-92*scale)/p.h)*p.zoom)
     p.origin=(p.split/2-p.center[0]*p.px+p.pan[0],h/2-5*scale-p.center[1]*p.px+p.pan[1])
@@ -32,6 +32,7 @@ def rects(p,region):
         boxes[name]=((12+61*i)*scale,h-38*scale,57*scale,29*scale)
     for i,name in enumerate(('undo','redo','clear','fit')):
         boxes[name]=(p.split-(245-59*i)*scale,h-38*scale,54*scale,29*scale)
+    add('SELECT',15,5,213,28)
     pair(('BRUSH','LINE'),38);pair(('ELLIPSE','RECT'),73)
     add('brush',15,111,213,39)
     if p.pic:
@@ -41,7 +42,8 @@ def rects(p,region):
         add('imgscale',15,259,213,32);add('opacity',15,294,213,32)
         add('feather',15,329,213,32);add('print',15,367,213,30)
     else:add('load',15,194,213,30)
-    d=52 if p.pic else 0
+    d=93 if p.pic else 0
+    add('stock',15,405 if p.pic else 303,213,32)
     pair(('INNER','OUTER'),390+d);add('grow',15,429+d,213,40)
     add('keep',15,472+d,213,27)
     pair(('BOTH','ONLY'),541+d);pair(('CLONE','HOLE'),576+d)
@@ -85,7 +87,8 @@ def lines(pts,color,thick=1.,loop=False):
 
 def board(p):
     if p.texture is None:
-        img=D.composite(p.s,S.face_layers(p.s,int(p.side=='BACK')),p.pixels,p.side)
+        scale=p.source.matrix_world.to_scale() if p.source is not None else (1.,1.)
+        img=D.composite(p.s,S.face_layers(p.s,int(p.side=='BACK')),p.pixels,p.side,scale)
         p.texture=preview.texture(img)
     if p.layer:
         preview.draw(p)
@@ -98,16 +101,48 @@ def board(p):
     for stroke,size in p.strokes+([(p.current,p.brush)] if p.current else []):
         points=[p.at(v) for v in stroke]
         diameter=max(1,size*p.px)
-        lines(points,INK,diameter,stroke is not p.current and D.closed_stroke(stroke,size))
-        if diameter>2:
+        closed=stroke is not p.current and D.closed_stroke(stroke,size)
+        soft=getattr(stroke,'soft',0.)
+        if soft:
+            # Smoothstep falloff from the ink edge toward its centre.
+            previous=0.
+            for j in range(9):
+                t=(j+.5)/9
+                opacity=t*t*(3.-2.*t)
+                width=diameter-2*t*soft*p.px
+                if width<=0:break
+                lines(points,(*INK,(opacity-previous)/(1.-previous)),width,closed)
+                previous=opacity
+        else:lines(points,INK,diameter,closed)
+        if diameter>2 and not soft:
             # Round joins also cover the seams between adjacent GPU line segments.
             loop=[(diameter*.5*math.cos(j*math.pi/6),diameter*.5*math.sin(j*math.pi/6)) for j in range(12)]
             fan=[p for j in range(12) for p in ((0,0),loop[j],loop[(j+1)%12])]
             solid('TRIS',[(x+dx,y+dy) for x,y in points for dx,dy in fan],INK)
-    for loop in p.lines:
+    for loop in ([] if p.gesture and p.gesture['mode']!='box' and p.gesture['changed'] else p.lines):
         coords=[p.at(v) for v in loop]
         lines(coords,(.02,.22,.185),3*p.k,True)
         lines(coords,MINT,1.5*p.k,True)
+    for i in p.selection:
+        stroke,size=p.strokes[i]
+        path=[p.at(v) for v in stroke]
+        for color,thickness in ((DARK,3.6),(GOLD,1.9)):
+            lines(path,color,thickness*p.k,D.closed_stroke(stroke,size))
+        for x,y in (path[0],path[-1]):
+            for r,col in ((4.2,DARK),(2.8,GOLD)):
+                r*=p.k;round_rect(col,x-r,y-r,r*2,r*2,r)
+    if p.gesture and p.gesture['mode']=='box':
+        a,b=p.at(p.gesture['start']);x,y=p.pointer
+        round_rect((.29,.65,.99,.17),min(a,x),min(b,y),abs(a-x),abs(b-y))
+        lines([(a,b),(x,b),(x,y),(a,y)],(.55,.82,1.),1.5*p.k,True)
+    if p.selection and p.reshape:
+        pts=E.handles(p)
+        for col,width in ((DARK,3.),(WHITE,1.4)):
+            lines(pts[:4],col,width*p.k,True)
+            lines([pts[6],pts[8]],col,width*p.k)
+        for i,(x,y) in enumerate(pts):
+            for r,col in ((6.,DARK),(4.5,GOLD if i==8 else WHITE)):
+                r*=p.k;round_rect(col,x-r,y-r,2*r,2*r,r if i==8 else p.k)
     if p.layer and p.tool=='MOVE':
         pts=T.display(p)
         k=p.k
@@ -142,12 +177,24 @@ def close_menu(p):
 
 def menu_layout(p,child=False):
     kind,x,y=p.menu
-    if child:kind='mode'
+    if child:kind=p.submenu['kind'] if p.submenu else 'mode'
     rows=[]
     def item(key,label,check=False,enabled=True):
         rows.append((key,label,check,enabled))
     def split():rows.append(('', '',False,False))
-    if kind=='mode':
+    if p.selection and kind in ('paint','image','tools'):
+        item('stroke_menu','编辑笔画    %d 笔'%len(p.selection))
+        item('deselect','取消选择      Esc')
+        split()
+    if kind=='stroke_menu':
+        title='编辑所选笔画'
+        for key,label in E.FIELDS.items():
+            item(key,label+'    '+E.field_value(p,key)+'…')
+        split()
+        for key,(mode,label) in E.TOOLS.items():item(key,label,p.reshape==mode)
+        split()
+        item('deselect','取消选择      Esc')
+    elif kind=='mode':
         title='混合模式'
         for key,name in D.MODES.items():item(key,name,p.mode==key)
     elif kind in ('image','tools'):
@@ -169,9 +216,11 @@ def menu_layout(p,child=False):
         title='绘画裁切'
         for key,label in D.SIDES.items():item(key,label,p.side==key)
         split()
+        item('SELECT','光标 · 选择与移动',p.tool=='SELECT')
         for key,label in D.BRUSHES.items():item(key,label,p.tool==key)
         item('edit_brush','笔画粗细    %.1f mm…'%p.brush)
         split()
+        item('stock','替换纸板材质…')
         item('load','导入图片…')
         item('INNER','内轮廓',p.edge=='INNER')
         item('OUTER','外轮廓',p.edge=='OUTER')
@@ -190,14 +239,14 @@ def menu_layout(p,child=False):
         item('apply','确定裁切',False,p.ready())
         item('close','关闭画布')
     k=p.k
-    width=(158 if child else 213)*k
+    width=(158 if child and kind=='mode' else 213)*k
     height=(36+sum(26 if r[0] else 9 for r in rows))*k
     if child:
         (px,_,pw,_),_,parent=menu_layout(p)
-        _,ry,_,rh=next(row[4] for row in parent if row[0]=='mode')
+        _,ry,_,rh=next(row[4] for row in parent if row[0]==kind)
         x=px+pw if px+pw+width<=p.width-4*k else px-width
         # Keep the selected blend mode level with its trigger when possible.
-        y=ry+rh*.5+(43+26*list(D.MODES).index(p.mode))*k
+        y=ry+rh*.5+(43+26*list(D.MODES).index(p.mode) if kind=='mode' else 43)*k
     x=max(4*k,min(x,p.width-width-4*k))
     y=min(p.height-4*k,max(y,height+4*k))
     top=y-30*k
@@ -224,22 +273,21 @@ def menu_at(p,x,y):
     return item_at(menu_layout(p),x,y)
 
 def hover_menu(p,x,y):
-    if p.menu[0] not in ('image','tools'):return menu_at(p,x,y)
     parent=menu_layout(p)
     if p.submenu:
         child=menu_layout(p,True)
         if contains(child[0],x,y):
-            p.submenu={'anchor':None}
+            p.submenu={'anchor':None,'kind':p.submenu['kind']}
             return item_at(child,x,y)
     key=item_at(parent,x,y)
-    if key=='mode':
-        p.submenu={'anchor':(x,y)}
+    if key in ('mode','stroke_menu'):
+        p.submenu={'kind':key,'anchor':(x,y)}
     elif p.submenu:
         # Keep the flyout alive while crossing the row margin or aiming
         # diagonally at a distant option. Moving straight up/down dismisses it.
         px,_,pw,_=parent[0]
-        _,ry,_,rh=next(row[4] for row in parent[2] if row[0]=='mode')
-        if px<=x<=px+pw and ry<=y<=ry+rh:return 'mode'
+        _,ry,_,rh=next(row[4] for row in parent[2] if row[0]==p.submenu['kind'])
+        if px<=x<=px+pw and ry<=y<=ry+rh:return p.submenu['kind']
         state=p.submenu
         if state['anchor']:
             ax,ay=state['anchor']
@@ -253,13 +301,13 @@ def hover_menu(p,x,y):
                         if not p.closed and p.menu and p.submenu is state:
                             p.submenu=None;p.area.tag_redraw()
                     bpy.app.timers.register(expire,first_interval=.32)
-                return 'mode'
+                return p.submenu['kind']
         p.submenu=None
     return key
 
 def paint_menu(p,text):
     hot=menu_at(p,*p.pointer)
-    paint_popup(p,text,menu_layout(p),'mode' if p.submenu else hot)
+    paint_popup(p,text,menu_layout(p),p.submenu['kind'] if p.submenu else hot)
     if p.submenu:paint_popup(p,text,menu_layout(p,True),hot)
 
 def paint_popup(p,text,layout,hot):
@@ -277,10 +325,11 @@ def paint_popup(p,text,layout,hot):
         if check:
             lines([(a+7*k,cy),(a+10*k,cy-3*k),(a+16*k,cy+4*k)],GOLD,1.8*k)
         color=(GOLD if check or key in ('print','apply') else WHITE) if enabled else (.43,.45,.48)
-        text(a+25*k,cy,label,12.6,color,maxw=width-(48 if key=='mode' else 29)*k)
-        if key=='mode':
+        flyout=key in ('mode','stroke_menu')
+        text(a+25*k,cy,label,12.6,color,maxw=width-(48 if flyout else 29)*k)
+        if flyout:
             tip=a+width-10*k
-            dx=3.5*k if x+w+162*k<=p.width else -3.5*k
+            dx=3.5*k if x+w+(162 if key=='mode' else 217)*k<=p.width else -3.5*k
             lines([(tip-dx,cy-4*k),(tip,cy),(tip-dx,cy+4*k)],color,1.6*k)
 
 def paint(p):
@@ -305,7 +354,11 @@ def paint(p):
         if hover and enabled:base=tuple(min(1.,v*1.23) for v in base)
         round_rect(base if enabled else (.19,.197,.205),x,y,dx,dy,4*k)
         col=DARK if key=='apply' and enabled else ((1.,.84,.59) if sel else WHITE) if enabled else (.52,.53,.54)
-        if key in D.BRUSHES:
+        if key=='SELECT':
+            cx=x+18*k;cy=y+dy/2
+            lines([(cx+i*k,cy+j*k) for i,j in [(-5,8),(-4,-6),(0,-2),(3,-8),(6,-6),(3,0),(8,0),(-5,8)]],col,1.55*k)
+            text(x+dx*.53,cy,label,12.7,col,'CENTER')
+        elif key in D.BRUSHES:
             cx=x+18*k;cy=y+dy/2
             if key=='BRUSH':pts=[(j/2-7,3.5*math.sin(.34*j)) for j in range(29)]
             elif key=='LINE':pts=[(-6,-5),(6,5)]
@@ -339,7 +392,8 @@ def paint(p):
         for key,label,enabled in [('undo','撤销',p.current or p.history),('redo','重做',p.future),
                                   ('clear','清空',p.current or p.strokes or p.pic),('fit','适应',True)]:
             button(key,label,enabled=bool(enabled))
-        status={'BRUSH':'左键绘制    滚轮缩放    中键平移    [ ] 笔宽    回车确认',
+        status={'SELECT':'单击选择或取消    Ctrl 多选    框选或拖动    右键编辑    Esc 取消选择',
+                'BRUSH':'左键绘制    滚轮缩放    中键平移    [ ] 笔宽    回车确认',
                 'MOVE':{'SCALE':'拖框内移动    拖控制点拉伸    Shift 等比    顶部圆点旋转    右键工具',
                         'DISTORT':'拖动角点自由形变    拖边点调整一条边    Shift 等比',
                         'ROTATE':'拖动旋转图片    Shift 每 15° 吸附    右键切换工具'}[p.transform],
@@ -351,14 +405,17 @@ def paint(p):
             status='%.2f × %.2f mm    '%(max(xs)-min(xs),max(ys)-min(ys))+status
         elif p.current and p.tool=='LINE' and len(p.current)>1:
             status='%.2f mm    '%math.dist(p.current[0],p.current[-1])+status
+        if p.selection and p.reshape:
+            status={'SCALE':'拖动控制点缩放与拉伸    Shift 等比','DISTORT':'拖动角点或边点自由形变',
+                    'ROTATE':'拖动旋转    Shift 每 15° 吸附'}[p.reshape]+'    Esc 取消选择'
         text(14*k,17*k,p.note or status,12,(1.,.6,.37) if p.note else SUB,maxw=left-105*k)
         text(left-14*k,17*k,'%.0f%%'%(p.zoom*100),12,SUB,'RIGHT')
         round_rect(PANEL,left,0,w-left,h)
         round_rect((.09,.094,.10),left,0,1.5*k,h)
-        d=52 if p.layer else 0
+        d=93 if p.layer else 0
         for top in (156,353+d,506+d):
             round_rect((.236,.245,.25),left+15*k,h-top*k,213*k,1.)
-        title(20,'画笔选择')
+        button('SELECT','光标    ·    '+('已选 %d 笔'%len(p.selection) if p.selection else '选择与移动'),p.tool=='SELECT')
         for key,label in D.BRUSHES.items():button(key,label,p.tool==key)
         slider('brush')
         title(175,D.SIDES[p.side]+'印刷');button('load','更换图片' if p.layer else '＋  导入图片')
@@ -376,6 +433,7 @@ def paint(p):
             else:
                 text(left+121*k,h-265*k,'导入后可缩放、形变和羽化',12.4,SUB,'CENTER')
                 text(left+121*k,h-291*k,'右键打开快捷菜单',12.4,SUB,'CENTER')
+        button('stock','替换材质  ·  '+P.CATALOG[P.kind(p.s)][0]+('  '+P.pbr.quality(p.s) if P.pbr.enabled(p.s) else '')+'  ▾')
         title(372+d,'裁切轮廓')
         button('INNER','内轮廓',p.edge=='INNER');button('OUTER','外轮廓',p.edge=='OUTER')
         slider('grow',p.edge=='OUTER')
@@ -391,6 +449,12 @@ def paint(p):
             button('SEPARATE','分为 %d 件'%count,p.separate)
         button('apply','确定裁切',False,p.ready())
         button('close','关闭画布' if p.applied else '取消')
+        if p.edit in E.FIELDS:
+            cx=left*.5;cy=h-91*k;span=min(360*k,left-12*k)
+            round_rect((.08,.09,.11,.97),cx-span/2,cy-32*k,span,64*k,7*k)
+            text(cx-span/2+13*k,cy+12*k,E.FIELDS[p.edit]+'   ·   %d 笔'%len(p.selection),14,WHITE)
+            text(cx+span/2-13*k,cy+12*k,(p.number+'| mm') if p.number else E.field_value(p,p.edit)+'   |',14,GOLD,'RIGHT')
+            text(cx,cy-13*k,'输入新的毫米值    回车确认    Esc 取消',12,SUB,'CENTER')
         if p.menu:paint_menu(p,text)
     except Exception as ex:
         if not p.paint_error:

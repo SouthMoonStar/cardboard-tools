@@ -1,8 +1,8 @@
 schema_version = "1.0.0"
 id = "cardboard_tools"
-version = "1.9.1"
+version = "1.13.1"
 name = "瓦楞纸板工具"
-tagline = "生成瓦楞纸板、边缘缩放、绘画裁切与双侧折弯"
+tagline = "生成瓦楞纸板、边缘缩放、绘画裁切、双侧折弯、PBR 纸纹与纸板拼接"
 maintainer = "Cardboard Tools"
 type = "add-on"
 tags = ["3D View", "Mesh", "Object"]
@@ -20,7 +20,7 @@ copyright = [
 wheels = ["./wheels/shapely-2.2.0+cardboard.1-cp313-cp313-win_amd64.whl"]
 
 [permissions]
-files = "读取用户在绘画裁切窗口中选择的印刷图片"
+files = "读取用户的印刷图片，在 Blender 临时目录烘焙纸纹并嵌入项目"
 
 [build]
 paths_exclude_pattern = ["__pycache__/", "*.pyc", ".*", "*.zip"]

@@ -28,6 +28,10 @@ def check_package(archive, wheel_path):
         'third_party/licenses/Shapely-BSD-3-Clause.txt', 'third_party/licenses/Ryu-Boost-1.0.txt',
         'third_party/licenses/delvewheel-MIT.txt',
     ]
+    required.extend(['surface/bake.cpp', 'surface/build.cmd', 'surface/cardboard_bake.dll'])
+    stocks = 'BRICK COAL COCOA DENIM DIAMOND HONEY IVORY OAT PLAIN RECYCLED RIBBED SAGE WORN'.split()
+    required.extend(f'surface/previews/{s}.png' for s in stocks)
+    required.extend(f'surface/canvas/{s}.png' for s in stocks + ['CORE', 'EDGE'])
     with zipfile.ZipFile(archive) as package:
         if package.testzip() or not set(required).issubset(package.namelist()):
             raise ValueError('Corrupt package or missing license, source or build materials')
@@ -82,7 +86,7 @@ def main():
         check_package(package, wheel.removeprefix('./'))
         if args.test:
             run(*cmd, 'install-file', '--repo', 'user_default', '--enable', package)
-            for test in ('contours', 'folds', 'faces'):
+            for test in ('contours', 'folds', 'faces', 'origins'):
                 run('-noaudio', '--python-exit-code', '1', '--python', ROOT / 'tests' / (test + '.py'))
         digest = hashlib.sha256(package.read_bytes()).hexdigest()
         shutil.copyfile(package, OUT / filename)

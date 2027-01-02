@@ -5,7 +5,7 @@ from bpy.types import Operator
 from bpy.props import StringProperty,EnumProperty
 from bpy_extras.io_utils import ImportHelper
 from mathutils import Matrix
-from . import sheet as S, edges, drawing as D, painter as UI, transform as T
+from . import sheet as S, edges, drawing as D, painter as UI, transform as T, strokeedit as E
 
 windows={}
 DIGITS={key:str(i) for i,key in enumerate(('ZERO','ONE','TWO','THREE','FOUR','FIVE','SIX','SEVEN','EIGHT','NINE'))}
@@ -47,6 +47,9 @@ class Drawing(D.Pattern):
         self.cursor=cursor
     def end(self):
         if self.closed:return
+        from . import stockpicker
+        picker=stockpicker.pickers.get(self.win_id)
+        if picker:picker.close()
         self.closed=True;windows.pop(self.win_id,None)
         if self.handle:
             bpy.types.SpaceImageEditor.draw_handler_remove(self.handle,'WINDOW');self.handle=None
@@ -71,14 +74,18 @@ class Drawing(D.Pattern):
     def enter(self,apply=True):
         if self.edit and self.number and apply:
             try:
-                if self.edit in UI.IMAGE_FIELDS:self.before_change=self.snapshot()
-                self.value(self.edit,float(self.number)*(.01 if UI.FIELDS[self.edit][3]=='%' else 1.))
-                self.finish_move()
-            except ValueError:pass
+                if self.edit in E.FIELDS:E.apply_number(self,self.edit,float(self.number))
+                else:
+                    if self.edit in UI.IMAGE_FIELDS:self.before_change=self.snapshot()
+                    self.value(self.edit,float(self.number)*(.01 if UI.FIELDS[self.edit][3]=='%' else 1.))
+                    self.finish_move()
+            except ValueError as exc:self.note=str(exc)
         self.edit=None;self.number=''
         if self.note.startswith('在右侧输入数值'):self.note=''
     def command(self,key):
-        if key in ('undo','redo','clear'):
+        if key in E.TOOLS or key in E.FIELDS or key=='deselect':
+            E.command(self,key)
+        elif key in ('undo','redo','clear'):
             self.finish_move();self.history_action(key)
         elif key in D.SIDES:
             self.finish_move()
@@ -86,10 +93,13 @@ class Drawing(D.Pattern):
         elif key in ('GROUP','SEPARATE'):
             self.separate=key=='SEPARATE'
         elif key=='fit':self.zoom=1.;self.pan=(0,0);self.note='已适应窗口'
-        elif key in D.BRUSHES or key=='MOVE':
-            if key!='MOVE' or self.layer:self.tool=key
+        elif key in D.BRUSHES or key in ('MOVE','SELECT'):
+            if key!='MOVE' or self.layer:self.tool=key;self.reshape=None
+        elif key=='stock':
+            self.finish_move();self.setcursor(None)
+            bpy.ops.cardboard.stock('INVOKE_DEFAULT',True,window_key=str(self.win_id))
         elif key=='load':
-            self.setcursor(None)
+            self.reshape=None;self.setcursor(None)
             bpy.ops.cardboard.picture('INVOKE_DEFAULT',window_key=str(self.win_id))
         elif key=='remove' and self.pic:
             self.remember();self.remove_img();self.note='已取消图片预览，可撤销'
@@ -99,10 +109,10 @@ class Drawing(D.Pattern):
         elif key in D.MODES and self.layer and self.mode!=key:
             self.remember();self.mode=key;self.image_update()
         elif key in T.MODES and self.layer:
-            self.tool='MOVE';self.transform=key
+            self.tool='MOVE';self.transform=key;self.reshape=None
         elif key=='reset' and self.layer:
             self.remember();self.place(T.fit(self.center,self.imgsize))
-            self.transform='SCALE';self.tool='MOVE'
+            self.transform='SCALE';self.tool='MOVE';self.reshape=None
         elif key.startswith('edit_'):
             self.edit=key[5:];self.number=''
             self.note='在右侧输入数值，按回车确认，Esc 取消'
@@ -158,7 +168,8 @@ class Drawing(D.Pattern):
         s=copy.deepcopy(self.s);prints=[]
         try:
             for side,ink in self.print_inks():
-                image,layer=D.make_ink(s,ink);prints.append(image)
+                strokes=self.strokes if side==self.side else self.pages[side]['strokes']
+                image,layer=D.make_ink(s,ink,strokes);prints.append(image)
                 layer['side']=side;s['images'].append(layer)
             mask=S.face_space(self.mask,self.side)
             result=S.cut(ctx,ob,s,mat,mask,self.result,len(prints),self.additive,
@@ -252,6 +263,7 @@ class CARD_OT_draw(Operator):
         key=e.type;press=e.value=='PRESS'
         if key.startswith('TIMER'):return {'PASS_THROUGH'}
         if key in {'WINDEACTIVATE','WINDOW_DEACTIVATE'}:
+            E.finish(p,cancel=True)
             p.setcursor(None);p.finish_move();p.abort_stroke();p.hover=''
             UI.close_menu(p)
             p.area.tag_redraw()
@@ -264,7 +276,7 @@ class CARD_OT_draw(Operator):
         p.area.tag_redraw()
         UI.rects(p,p.reg)
         x=e.mouse_x-p.reg.x;y=e.mouse_y-p.reg.y
-        if not (0<=x<p.width and 0<=y<p.height) and key in {'LEFTMOUSE','MIDDLEMOUSE','MOUSEMOVE'} and not (p.current or p.slider or p.moving):
+        if not (0<=x<p.width and 0<=y<p.height) and key in {'LEFTMOUSE','MIDDLEMOUSE','MOUSEMOVE'} and not (p.current or p.slider or p.moving or p.gesture):
             p.setcursor(None);p.hover='';return {'PASS_THROUGH'}
         p.pointer=(x,y);p.hover=UI.find(p,x,y)
         hit=p.hover;mm=p.mm(x,y)
@@ -275,7 +287,7 @@ class CARD_OT_draw(Operator):
                 p.setcursor(None)
             elif press and key=='LEFTMOUSE':
                 choice=UI.menu_at(p,x,y)
-                if choice=='mode':
+                if choice in ('mode','stroke_menu'):
                     UI.hover_menu(p,x,y)
                     return {'RUNNING_MODAL'}
                 UI.close_menu(p);p.setcursor(None);p.note=''
@@ -285,6 +297,14 @@ class CARD_OT_draw(Operator):
             elif key=='MOUSEMOVE':
                 p.setcursor('HAND_POINT' if UI.hover_menu(p,x,y) else 'DEFAULT')
             return {'RUNNING_MODAL'}
+        if p.gesture:
+            if key=='MOUSEMOVE' or key in ('LEFT_SHIFT','RIGHT_SHIFT'):
+                E.drag(p,mm,e.shift if key=='MOUSEMOVE' else press)
+            elif key=='LEFTMOUSE' and e.value=='RELEASE':
+                E.drag(p,mm,e.shift);E.finish(p)
+            elif press and key in ('ESC','RIGHTMOUSE'):
+                E.finish(p,cancel=True)
+            return {'RUNNING_MODAL'}
         if key in {'LEFT_SHIFT','RIGHT_SHIFT'} and p.moving and p.moving[0]!='pan':
             index,down,quad=p.moving
             p.place(T.drag(quad,index,down,mm,p.transform,press))
@@ -292,7 +312,10 @@ class CARD_OT_draw(Operator):
         if key in {'LEFT_SHIFT','RIGHT_SHIFT'} and p.current and p.tool!='BRUSH':
             p.drag_stroke(p.tip,press);return {'RUNNING_MODAL'}
         if p.edit and press:
-            if key in ('LEFTMOUSE','RIGHTMOUSE'):p.enter()
+            if key in ('LEFTMOUSE','RIGHTMOUSE'):
+                numeric=p.edit in E.FIELDS
+                p.enter()
+                if numeric:return {'RUNNING_MODAL'}
             else:
                 if key in ('RET','NUMPAD_ENTER','ESC'):p.enter(key!='ESC')
                 elif key=='BACK_SPACE':p.number=p.number[:-1]
@@ -310,6 +333,7 @@ class CARD_OT_draw(Operator):
                 old=p.before_change;p.before_change=None;p.finish_move()
                 if old:p.restore(old)
                 return {'RUNNING_MODAL'}
+            if p.selection:p.command('deselect');return {'RUNNING_MODAL'}
             if p.layer:p.command('remove');return {'RUNNING_MODAL'}
             return self.finish(ctx,False)
         if press and key in ('RET','NUMPAD_ENTER'):
@@ -334,6 +358,8 @@ class CARD_OT_draw(Operator):
                 p.drag_stroke(mm,e.shift)
             elif hit=='canvas':
                 if p.tool in D.BRUSHES:p.setcursor('PAINT_CROSS')
+                elif p.tool=='SELECT':
+                    p.setcursor('SCROLL_XY' if E.handle_at(p) is not None or E.hit(p,mm) is not None else 'DEFAULT')
                 elif p.layer:
                     i=T.locate(p,x,y)
                     if i is None:p.setcursor(None)
@@ -361,7 +387,8 @@ class CARD_OT_draw(Operator):
             if hit=='apply':return self.finish(ctx,True)
             if hit=='close':return self.finish(ctx,False)
             if hit=='canvas':
-                if p.tool=='MOVE' and p.layer:
+                if p.tool=='SELECT':E.begin(p,mm,e.ctrl)
+                elif p.tool=='MOVE' and p.layer:
                     i=T.locate(p,x,y)
                     if i is not None:
                         p.before_change=p.snapshot()

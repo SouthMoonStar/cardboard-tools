@@ -43,7 +43,8 @@ s=S.check(ob)
 for i in range(2):
     assert len(S.face_layers(s,i))==1
     images=[n.image for n in ob.data.materials[i].node_tree.nodes if n.type=='TEX_IMAGE']
-    assert len(images)==1 and images[0].packed_file
+    assert any(pic.name==S.face_layers(s,i)[0]['name'] for pic in images)
+    assert all(pic.packed_file for pic in images)
 cam=bpy.data.objects.new('Test camera',bpy.data.cameras.new('Camera'))
 sc=c.scene;sc.collection.objects.link(cam);sc.camera=cam
 cam.data.type='ORTHO';cam.data.ortho_scale=.24;cam.data.clip_start=.001;cam.data.clip_end=10.

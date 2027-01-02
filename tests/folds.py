@@ -37,7 +37,21 @@ for grade,_,_ in fold.LEVELS:
         for sign in (1,-1):
             z=sign*2.5
             v=F.deform([[0,-15,z],[0,-3,z],[0,0,z],[0,3,z],[0,15,z]],F.frames([f]))
-            assert np.allclose(v[:3,2],z) and np.allclose(v[2:,1],-z)
+            assert np.allclose(v[:3,2],z) and np.allclose(v[2:,1],-z-2.5)
+            if sign<0:assert np.allclose(v[2],(0.,0.,-2.5))
+        for deg in [-180,-161,-145,-120,-116,-94,-83,-60,-22,-.03,.03,35,68,90,111,119,128,159,180]:
+            f=crease(grade,deg)
+            z=-math.copysign(2.5,deg)
+            cloud=[[0,y,d] for y in (-80,-37,-7.5,7.5,22,80) for d in (-2.5,0,2.5)]
+            co=F.deform(cloud,F.frames([f]))
+            assert np.allclose(co[:9],cloud[:9])
+            for i in (0,9):
+                part=co[i:i+9].reshape(-1,3,3)
+                assert np.allclose(np.linalg.norm(part[:,0]-part[:,2],axis=-1),5.)
+                assert np.allclose(np.linalg.norm(np.diff(part,axis=0),axis=-1),np.abs(np.diff(np.asarray(cloud[i:i+9])[:,1].reshape(-1,3),axis=0)))
+            assert np.all((co[:,2]-z)*deg>=-.00001)
+            mesh=S.make_mesh(dict(s,folds=[f]));check(mesh);bpy.data.meshes.remove(mesh)
+        print('Rigid wings including both directions to 180 PASS')
     for a in (180,-180):
         f=crease(grade,a,.8,.6,6.77)
         m=S.make_mesh(dict(s,folds=[f]))
@@ -53,7 +67,7 @@ part=S.cut(c,obj,S.check(obj),obj.matrix_world.copy(),sh.box(-27,-64,27,64),'BOT
 check(obj.data);check(part.data)
 assert [F.grade(f) for f in S.check(part)['folds']]==['SHARP','MAX']
 targets=(obj.name,part.name)
-out=str(Path('results/grades.blend').resolve())
+out=str(Path('results/sharp.blend').resolve())
 bpy.ops.wm.save_as_mainfile(filepath=out,copy=True)
 bpy.ops.wm.open_mainfile(filepath=out,load_ui=False)
 for name in targets:
